@@ -126,3 +126,29 @@ async def test_macro_chain_with_windows_default_stack(my_options: Flags, tmp_pat
     source.write_text(macro_chain(4096))
     async with run_server(my_options, str(tmp_path), stack_limit_kb=1024) as client:
         await assert_responsive(client, open_file(client, source))
+
+
+@pytest.mark.asyncio
+async def test_658_env_from_server_json_in_build_path(my_options: Flags, tmp_path):
+    """#658: ``env`` from server.json was not expanded in ``build`` or in its file list."""
+    workspace = copy_workspace("658", tmp_path)
+    build_file = workspace / "files.f"
+    config_dir = workspace / ".slang"
+    config_dir.mkdir()
+    (config_dir / "server.json").write_text(
+        '{"env": {"SV_PROJECT_ROOT": "%s"}, "build": "${SV_PROJECT_ROOT}/files.f"}'
+        % workspace.as_posix()
+    )
+    async with run_server(my_options, str(workspace)) as client:
+        await assert_responsive(client, open_file(client, workspace / "rtl" / "top.sv"))
+        errors = [
+            m.message for m in client.messages if m.type == types.MessageType.Error
+        ]
+        assert not errors, f"{errors}; {client.failure_report()}"
+        for expected in (
+            f"Processed build file: {build_file.as_posix()}",
+            "Creating ServerDriver with 1 trees",
+        ):
+            assert any(expected in line for line in client.stderr_lines), (
+                f"missing '{expected}'; {client.failure_report()}"
+            )
