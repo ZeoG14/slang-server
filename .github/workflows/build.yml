@@ -80,9 +80,18 @@ jobs:
             skip_pytests: true
             skip_neovim_tests: true
             skip_upload: true
+          - name: linux-x64-ubuntu-24.04-clang-sanitize
+            preset: clang-sanitize
+            os: ubuntu-24.04
+            cmake_args: -DSLANG_CLANG_TIDY=
+            sanitize: true
+            skip_pytests: true
+            skip_neovim_tests: true
+            skip_upload: true
           - name: linux-x64-ubuntu-24.04-gcc
             preset: gcc-release
             os: ubuntu-24.04
+            stress: true
             skip_upload: true
           # gcc-release pins g++-14; keep explicit GCC 13 coverage (#407).
           - name: linux-x64-ubuntu-24.04-gcc-13
@@ -98,6 +107,7 @@ jobs:
           - name: windows-x64
             preset: win64-release
             os: windows-2022
+            stress: true
           - name: windows-x64-mingw
             preset: mingw64-release
             os: windows-latest
@@ -117,6 +127,9 @@ jobs:
         shell: ${{ matrix.shell || (startsWith(matrix.os, 'windows') && 'pwsh' || 'bash') }}
     env:
       SLANG_SERVER_ARTIFACT_NAME: slang-server-${{ matrix.name }}
+      ASAN_OPTIONS: ${{ matrix.sanitize && 'detect_leaks=1:halt_on_error=1:symbolize=1' || '' }}
+      UBSAN_OPTIONS: ${{ matrix.sanitize && 'print_stacktrace=1:halt_on_error=1' || '' }}
+      ASAN_SYMBOLIZER_PATH: ${{ matrix.sanitize && '/usr/bin/llvm-symbolizer-21' || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -151,7 +164,8 @@ jobs:
           sudo add-apt-repository "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main"
           sudo apt-get update
           sudo apt-get -o Dir::Cache::archives="${GITHUB_WORKSPACE}/.cache/downloads/apt" \
-            -o APT::Keep-Downloaded-Packages=true install -y clang-21
+            -o APT::Keep-Downloaded-Packages=true install -y clang-21 \
+            ${{ matrix.sanitize && 'llvm-21 libclang-rt-21-dev' || '' }}
       - name: Install GCC 13 (Ubuntu)
         if: contains(matrix.name, 'gcc-13')
         run: |
@@ -214,6 +228,14 @@ jobs:
 
       - name: Run ctest
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --no-tests=error -j8
+
+      - name: Run stress tests with a 1 MiB stack (Linux)
+        if: matrix.stress && runner.os != 'Windows'
+        run: ulimit -s 1024 && build/${{ matrix.preset }}/bin/server_unittests "[.stress]"
+
+      - name: Run stress tests with the default 1 MiB stack (Windows)
+        if: matrix.stress && runner.os == 'Windows'
+        run: build\${{ matrix.preset }}\bin\server_unittests.exe "[.stress]"
 
       - name: Set up uv
         if: matrix.skip_pytests != true

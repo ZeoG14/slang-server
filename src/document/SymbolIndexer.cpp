@@ -357,7 +357,8 @@ void SymbolIndexer::handle(const slang::ast::InstanceSymbol& sym) {
     switch (sym.getSyntax()->kind) {
         case slang::syntax::SyntaxKind::HierarchicalInstance: {
             auto& instSyntax = sym.getSyntax()->as<slang::syntax::HierarchicalInstanceSyntax>();
-            addSymbol(&instSyntax.decl->name, sym);
+            if (instSyntax.decl)
+                addSymbol(&instSyntax.decl->name, sym);
             indexInstanceSyntax(instSyntax, sym.body, sym.getDefinition(), &sym,
                                 sym.getParentScope());
         } break;
