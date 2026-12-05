@@ -212,3 +212,30 @@ async def test_372_definition_keeps_workspace_symlink_path(
         targets = [getattr(r, "target_uri", None) or r.uri for r in result]
         expected = uris.from_fs_path(str(workspace / "designs" / "foo.sv"))
         assert targets == [expected], f"{targets} != [{expected}]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name != "posix", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.xfail(
+    strict=True,
+    reason="Unfixed: local includes resolve against the vault directory. "
+    "See tests/system/repro/372/README.md",
+)
+async def test_372_local_include_from_symlinked_file(my_options: Flags, tmp_path):
+    """#372: a local include inside a symlinked file is looked up next to the vault target."""
+    workspace = make_vault_workspace(tmp_path)
+    vault = tmp_path / "vault"
+    (vault / "abcd12345_7731").write_text(
+        '`include "foo_defs.svh"\nmodule foo;\nendmodule\n'
+    )
+    (vault / "efgh67890_1234").write_text("`define FOO_WIDTH 8\n")
+    os.symlink(vault / "efgh67890_1234", workspace / "designs" / "foo_defs.svh")
+    (workspace / "files.f").write_text("designs/foo.sv\ntop.sv\n")
+    write_config(workspace, VAULT_CONFIGS["build"])
+    async with run_server(my_options, str(workspace)) as client:
+        await assert_responsive(client, open_file(client, workspace / "top.sv"))
+        messages = [d.message for diags in client.diagnostics.values() for d in diags]
+        missing = [m for m in messages if "foo_defs.svh" in m]
+        assert not missing, f"{missing}; all diagnostics: {client.diagnostics}"

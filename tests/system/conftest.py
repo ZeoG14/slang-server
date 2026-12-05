@@ -216,6 +216,11 @@ class SlangClient(BaseLanguageClient):
             """Accept dynamic registrations such as file watchers."""
             return None
 
+        @self.feature(types.TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS)
+        def publish_diagnostics(params: types.PublishDiagnosticsParams):
+            """Keep the latest diagnostics published for each URI."""
+            self.diagnostics[params.uri] = params.diagnostics
+
     async def wait_for_notification(self, method: str):
         """Block until a notification with the given method is received.
 

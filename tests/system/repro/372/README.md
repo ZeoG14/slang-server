@@ -32,6 +32,21 @@ Both configurations return the vault file:
 
 The test is a strict `xfail`, so it turns red once a fix lands.
 
+### Local includes break too
+
+`test_372_local_include_from_symlinked_file` adds `` `include "foo_defs.svh" `` to the vault file
+and a `workspace/designs/foo_defs.svh` symlink to another vault file, with the build file list.
+On `main` the include fails, and the error is published on the vault URI, so the user does not
+see it on the workspace file either:
+
+```
+file:///.../vault/abcd12345_7731: 'foo_defs.svh': No such file or directory
+```
+
+slang records each buffer's directory as the parent of the canonical path
+(`SourceManager::cacheBuffer`), and `readHeader` resolves local includes against that
+directory, which is the vault. So #372 is a functional failure, not only a cosmetic one.
+
 ## Root cause
 
 - slang's `SourceManager::openCached` and `isCached` (`external/slang/source/text/SourceManager.cpp`)
@@ -42,6 +57,10 @@ The test is a strict `xfail`, so it turns red once a fix lands.
   location carries the vault path.
 - slang-server also canonicalizes on its own side, mainly in `Indexer.cpp` and
   `ServerDriver.cpp`, for document identity and include resolution.
+
+- `-F <file list>` goes through `svGlob`, which canonicalizes (`Glob.cpp`), and the driver
+  changes directory to the list's canonical parent (`Driver.cpp`), so relative entries in a
+  symlinked file list resolve inside the vault.
 
 A fix needs two separate notions: an identity (canonical path) that still deduplicates
 buffers and documents, and a display path (absolute and normalized, but with symlinks kept)
