@@ -152,3 +152,63 @@ async def test_658_env_from_server_json_in_build_path(my_options: Flags, tmp_pat
             assert any(expected in line for line in client.stderr_lines), (
                 f"missing '{expected}'; {client.failure_report()}"
             )
+
+
+def make_vault_workspace(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Build a DesignSync-style workspace whose sources are symlinks into a vault.
+
+    The vault sits outside the workspace and stores files under meaningless names, as a
+    version-management system does.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "abcd12345_7731").write_text("module foo;\nendmodule\n")
+    workspace = tmp_path / "workspace"
+    (workspace / "designs").mkdir(parents=True)
+    os.symlink(vault / "abcd12345_7731", workspace / "designs" / "foo.sv")
+    (workspace / "top.sv").write_text("module top;\n  foo u_foo();\nendmodule\n")
+    return workspace
+
+
+def write_config(workspace: pathlib.Path, config: str):
+    """Write ``.slang/server.json`` for ``workspace``."""
+    (workspace / ".slang").mkdir()
+    (workspace / ".slang" / "server.json").write_text(config)
+
+
+VAULT_CONFIGS = {
+    "index": '{"index": [{"dirs": ["."]}]}',
+    "build": '{"build": "files.f", "index": [{"dirs": ["."]}]}',
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    os.name != "posix", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.parametrize("config", sorted(VAULT_CONFIGS))
+@pytest.mark.xfail(
+    strict=True,
+    reason="Unfixed: source paths are canonicalized, resolving symlinks. "
+    "See tests/system/repro/372/README.md",
+)
+async def test_372_definition_keeps_workspace_symlink_path(
+    my_options: Flags, tmp_path, config
+):
+    """#372: Go to Definition opened the vault file instead of the workspace symlink."""
+    workspace = make_vault_workspace(tmp_path)
+    (workspace / "files.f").write_text("designs/foo.sv\ntop.sv\n")
+    write_config(workspace, VAULT_CONFIGS[config])
+    async with run_server(my_options, str(workspace)) as client:
+        top = open_file(client, workspace / "top.sv")
+        result = await client.request(
+            types.TEXT_DOCUMENT_DEFINITION,
+            types.DefinitionParams(
+                text_document=types.TextDocumentIdentifier(top),
+                position=types.Position(line=1, character=3),
+            ),
+        )
+        assert result, f"no definition; {client.failure_report()}"
+        targets = [getattr(r, "target_uri", None) or r.uri for r in result]
+        expected = uris.from_fs_path(str(workspace / "designs" / "foo.sv"))
+        assert targets == [expected], f"{targets} != [{expected}]"
