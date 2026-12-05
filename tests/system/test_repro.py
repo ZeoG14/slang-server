@@ -88,6 +88,32 @@ async def test_525_long_uri_in_watched_file_change(my_options: Flags, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_640_parameterized_class_in_active_design(my_options: Flags, tmp_path):
+    """#640: inlay hints and hover threw on a parameterized class with a design loaded."""
+    workspace = copy_workspace("640", tmp_path)
+    source = workspace / "m.sv"
+    async with run_server(my_options, str(workspace)) as client:
+        await client.request(
+            types.WORKSPACE_EXECUTE_COMMAND,
+            types.ExecuteCommandParams(
+                command="slang.setTopLevel", arguments=[str(source)]
+            ),
+        )
+        uri = open_file(client, source)
+        document = types.TextDocumentIdentifier(uri)
+        await client.request(
+            types.TEXT_DOCUMENT_INLAY_HINT,
+            types.InlayHintParams(text_document=document, range=WHOLE_FILE),
+        )
+        await client.request(
+            types.TEXT_DOCUMENT_HOVER,
+            types.HoverParams(
+                text_document=document, position=types.Position(line=1, character=12)
+            ),
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(os.name != "posix", reason="needs POSIX rlimit for the stack cap")
 @pytest.mark.xfail(
     strict=True,
