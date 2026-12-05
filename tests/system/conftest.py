@@ -1,10 +1,12 @@
 import asyncio
+import contextlib
 import logging
 import os
 import pathlib
+import signal
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import AsyncGenerator, Dict, List, Type, Union
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Type, Union
 
 import pytest
 import pytest_asyncio
@@ -113,15 +115,29 @@ class LanguageClientProtocol(LanguageServerProtocol):
 stderr_log = logging.getLogger("[Server]")
 
 
-async def stderr_readline(stop_event, reader):
-    """Read lines from the given reader and pass them to lsp logger"""
-    # Initialize message buffer
+async def stderr_readline(stop_event, reader, sink: List[str]):
+    """Forward server stderr lines to the logger and keep them in ``sink``."""
     while not stop_event.is_set():
-        # Read a header line
         header = await reader.readline()
         if not header:
             break
-        stderr_log.info(header.decode("utf-8").strip())
+        line = header.decode("utf-8", errors="replace").rstrip()
+        sink.append(line)
+        stderr_log.info(line)
+
+
+def stack_limiter(stack_limit_kb: int | None):
+    """Return a ``preexec_fn`` that caps the child's stack, or ``None`` for no cap."""
+    if stack_limit_kb is None or os.name != "posix":
+        return None
+
+    def apply():
+        import resource
+
+        limit = stack_limit_kb * 1024
+        resource.setrlimit(resource.RLIMIT_STACK, (limit, limit))
+
+    return apply
 
 
 class SlangDoc:
@@ -135,10 +151,10 @@ class SlangDoc:
         line = 0
         character = 0
         for _line_no, line in enumerate(self.text.split("\n")):
-            if offset < len(line):
+            if offset <= len(line):
                 character = offset
                 break
-            offset -= len(line)
+            offset -= len(line) + 1
         return types.Position(line=_line_no, character=character)
 
     def onChange(self, changes: list[types.TextDocumentContentChangeEvent_Type1]):
@@ -192,6 +208,14 @@ class SlangClient(BaseLanguageClient):
 
         self.workspace_root = workspace_root
 
+        self.stderr_lines: List[str] = []
+        """Every line the server has written to stderr."""
+
+        @self.feature(types.CLIENT_REGISTER_CAPABILITY)
+        def register_capability(params: types.RegistrationParams):
+            """Accept dynamic registrations such as file watchers."""
+            return None
+
     async def wait_for_notification(self, method: str):
         """Block until a notification with the given method is received.
 
@@ -215,14 +239,18 @@ class SlangClient(BaseLanguageClient):
             return None
         return uris.from_fs_path(self.workspace_root)
 
-    async def start(self, options: Flags):
+    async def start(self, options: Flags, stack_limit_kb: int | None = None):
         binary = options.binary
         args = []
         if options.rr:
             args = ["record", binary]
             binary = "rr"
 
-        await super().start_io(binary, *args)
+        preexec_fn = stack_limiter(stack_limit_kb)
+        if preexec_fn:
+            await super().start_io(binary, *args, preexec_fn=preexec_fn)
+        else:
+            await super().start_io(binary, *args)
 
         if options.gdb:
             logger.warning(f"Run `gdb --pid {self._server.pid}`")
@@ -230,10 +258,99 @@ class SlangClient(BaseLanguageClient):
             await asyncio.sleep(int(options.gdb))
 
         self._stderr_log = asyncio.create_task(
-            stderr_readline(self._stop_event, self._server.stderr)
+            stderr_readline(self._stop_event, self._server.stderr, self.stderr_lines)
         )
         # breakpoint()
         self._async_tasks.append(self._stderr_log)
+
+    def is_alive(self) -> bool:
+        """Whether the server process is still running."""
+        return self._server is not None and self._server.returncode is None
+
+    def exit_status(self) -> str:
+        """Describe how the server exited, naming the signal if it was killed by one."""
+        if self._server is None:
+            return "not started"
+        code = self._server.returncode
+        if code is None:
+            return "running"
+        if code >= 0:
+            return f"exited with code {code}"
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"killed by signal {-code}"
+
+    def failure_report(self) -> str:
+        """Exit status plus the last stderr lines, for assertion messages."""
+        tail = "\n".join(self.stderr_lines[-40:])
+        return f"server {self.exit_status()}; last stderr lines:\n{tail}"
+
+    async def request(self, method: str, params: Any = None, timeout: float = 60.0):
+        """Send any request by method name and wait for its result.
+
+        Raises ``AssertionError`` with the server's exit status and stderr as soon as
+        the server dies, or if it does not answer within ``timeout`` seconds.
+        """
+        response = asyncio.ensure_future(
+            self.protocol.send_request_async(method, params)
+        )
+        exited = asyncio.ensure_future(self._server.wait())
+        done, _ = await asyncio.wait(
+            {response, exited}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        await cancel_quietly(exited)
+        if response in done:
+            return response.result()
+        await cancel_quietly(response)
+        if exited in done:
+            await self.drain_stderr()
+            raise AssertionError(
+                f"{method}: the server exited; {self.failure_report()}"
+            )
+        raise AssertionError(
+            f"{method}: no answer in {timeout}s; {self.failure_report()}"
+        )
+
+    async def drain_stderr(self):
+        """Give the stderr reader a moment to collect output written before an exit."""
+        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(self._stderr_log), timeout=1.0)
+
+    async def initialize_workspace(self):
+        """Send ``initialize`` and ``initialized`` as an editor would."""
+        response = await self.request(
+            types.INITIALIZE,
+            types.InitializeParams(
+                capabilities=types.ClientCapabilities(
+                    text_document=types.TextDocumentClientCapabilities(
+                        definition=types.DefinitionClientCapabilities(
+                            link_support=True,
+                        ),
+                    ),
+                ),
+                root_uri=self.get_root_uri(),
+            ),
+        )
+        assert response is not None, self.failure_report()
+        self.initialized(types.InitializedParams())
+
+    async def close(self):
+        """Shut the server down, killing it if it crashes or stops responding."""
+        with contextlib.suppress(Exception):
+            if self.is_alive():
+                await self.request(types.SHUTDOWN, None, timeout=30)
+                self.exit(None)
+        try:
+            await asyncio.wait_for(self.stop(), 30)
+        except asyncio.TimeoutError:
+            self.kill()
+            await self.stop()
+
+    def kill(self):
+        """Kill the server process if it is still running."""
+        if self.is_alive():
+            self._server.kill()
 
     def openText(self, uri: str, text: str):
         doc = SlangDoc(self, uri, text)
@@ -257,6 +374,33 @@ class SlangClient(BaseLanguageClient):
         )
 
 
+async def cancel_quietly(task: asyncio.Future):
+    """Cancel ``task`` and wait for it so no cancelled work is left on the loop."""
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+
+
+@contextlib.asynccontextmanager
+async def run_server(
+    options: Flags,
+    workspace_root: str | None = None,
+    stack_limit_kb: int | None = None,
+) -> AsyncIterator[SlangClient]:
+    """Start and initialize a server, then always shut it down.
+
+    Fails with the server's exit status and stderr if it died during the test.
+    """
+    client = SlangClient(workspace_root=workspace_root)
+    await client.start(options, stack_limit_kb=stack_limit_kb)
+    try:
+        await client.initialize_workspace()
+        yield client
+        assert client.is_alive(), client.failure_report()
+    finally:
+        await client.close()
+
+
 def pytest_configure(config):
     logging.getLogger("pygls.client").setLevel(logging.DEBUG)
     logging.getLogger().setLevel(logging.DEBUG)
@@ -267,27 +411,5 @@ async def client(my_options: Flags) -> AsyncGenerator[SlangClient, None]:
     """
     Happy path client handling initialize and shutdown.
     """
-    client = SlangClient()
-
-    await client.start(my_options)
-
-    response = await client.initialize_async(
-        types.InitializeParams(
-            capabilities=types.ClientCapabilities(
-                text_document=types.TextDocumentClientCapabilities(
-                    definition=types.DefinitionClientCapabilities(
-                        link_support=True,
-                    ),
-                ),
-            ),
-            root_uri=client.get_root_uri(),
-        )
-    )
-    assert response is not None
-
-    yield client
-
-    await client.shutdown_async(None)
-    client.exit(None)
-
-    await client.stop()
+    async with run_server(my_options) as client:
+        yield client
