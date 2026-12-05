@@ -52,4 +52,7 @@ that locations report. The slang side belongs in the maintainer's fork
 
 - PR #373 (closed): an earlier slang-side attempt; it did not fix the reporter's setup.
 - PR #613 (open, #598): unifies document identity for symlinked documents for diagnostics.
-  A fix for #372 should build on that identity model rather than compete with it.
+  Built at de8a5ac, it does not change this result: both configurations still return the
+  vault path. It maps documents the editor opened through a symlink; #372 is about the path
+  reported for a target the user never opened. A fix for #372 should build on its identity
+  model rather than compete with it.
