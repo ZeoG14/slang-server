@@ -6,6 +6,7 @@ answers. Fixtures and the written-up proof for each case live in ``tests/system/
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import shutil
@@ -239,3 +240,38 @@ async def test_372_local_include_from_symlinked_file(my_options: Flags, tmp_path
         messages = [d.message for diags in client.diagnostics.values() for d in diags]
         missing = [m for m in messages if "foo_defs.svh" in m]
         assert not missing, f"{missing}; all diagnostics: {client.diagnostics}"
+
+
+@pytest.mark.asyncio
+async def test_547_build_diagnostics_reach_an_initialized_client(my_options: Flags, tmp_path):
+    """#547: diagnostics from the build file were published before the initialize response.
+
+    vscode-languageclient only registers its publishDiagnostics handler after it receives the
+    initialize response, so it drops anything sent earlier. This client records which side of
+    the response each publication arrived on, so the test fails if the only copy of the build's
+    diagnostics arrived before it.
+    """
+    workspace = copy_workspace("547", tmp_path)
+    testbench = uris.from_fs_path(str(workspace / "Testbench.v"))
+    async with run_server(my_options, str(workspace)) as client:
+        for _ in range(100):
+            if any(
+                uri == testbench and answered and diagnostics
+                for uri, answered, diagnostics in client.publications
+            ):
+                break
+            await asyncio.sleep(0.05)
+        early = [
+            len(diagnostics)
+            for uri, answered, diagnostics in client.publications
+            if uri == testbench and not answered
+        ]
+        late = [
+            len(diagnostics)
+            for uri, answered, diagnostics in client.publications
+            if uri == testbench and answered
+        ]
+        assert not early and late and late[-1] == 1, (
+            "Testbench.v diagnostic counts published before the initialize response: "
+            f"{early}; after it: {late}"
+        )

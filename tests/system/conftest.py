@@ -208,6 +208,12 @@ class SlangClient(BaseLanguageClient):
 
         self.workspace_root = workspace_root
 
+        self.initialize_answered = False
+        """Set once the ``initialize`` response has been received."""
+
+        self.publications: List[tuple[str, bool, List[types.Diagnostic]]] = []
+        """Every diagnostics publication, with whether it arrived after the initialize response."""
+
         self.stderr_lines: List[str] = []
         """Every line the server has written to stderr."""
 
@@ -220,6 +226,9 @@ class SlangClient(BaseLanguageClient):
         def publish_diagnostics(params: types.PublishDiagnosticsParams):
             """Keep the latest diagnostics published for each URI."""
             self.diagnostics[params.uri] = params.diagnostics
+            self.publications.append(
+                (params.uri, self.initialize_answered, params.diagnostics)
+            )
 
     async def wait_for_notification(self, method: str):
         """Block until a notification with the given method is received.
@@ -338,6 +347,7 @@ class SlangClient(BaseLanguageClient):
             ),
         )
         assert response is not None, self.failure_report()
+        self.initialize_answered = True
         self.initialized(types.InitializedParams())
 
     async def close(self):
