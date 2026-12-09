@@ -1,0 +1,2 @@
+-Wnewline-eof
+Testbench.v

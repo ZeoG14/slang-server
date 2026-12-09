@@ -243,7 +243,16 @@ async def test_372_local_include_from_symlinked_file(my_options: Flags, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_547_build_diagnostics_reach_an_initialized_client(my_options: Flags, tmp_path):
+@pytest.mark.parametrize(
+    "workspace_name",
+    [
+        "547",  # a compile error from the build
+        "547-newline-eof",  # the reporter's case: -Wnewline-eof and no trailing newline
+    ],
+)
+async def test_547_build_diagnostics_reach_an_initialized_client(
+    my_options: Flags, tmp_path, workspace_name
+):
     """#547: diagnostics from the build file were published before the initialize response.
 
     vscode-languageclient only registers its publishDiagnostics handler after it receives the
@@ -251,7 +260,7 @@ async def test_547_build_diagnostics_reach_an_initialized_client(my_options: Fla
     the response each publication arrived on, so the test fails if the only copy of the build's
     diagnostics arrived before it.
     """
-    workspace = copy_workspace("547", tmp_path)
+    workspace = copy_workspace(workspace_name, tmp_path)
     testbench = uris.from_fs_path(str(workspace / "Testbench.v"))
     async with run_server(my_options, str(workspace)) as client:
         for _ in range(100):

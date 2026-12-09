@@ -42,7 +42,11 @@ publication arrived on, and treats a publication before it as lost.
 | `main` at 26e94cd | 1 diagnostic | nothing (waited 5 s) |
 | `fix/547-defer-initial-diagnostics` | nothing | 1 diagnostic |
 
-`tests/system/test_repro.py::test_547_build_diagnostics_reach_an_initialized_client` fails on
+The same holds for the reporter's case (`../547-newline-eof`: `-Wnewline-eof` and a `Testbench.v`
+without a trailing newline, build file under `.slang/`).
+
+`tests/system/test_repro.py::test_547_build_diagnostics_reach_an_initialized_client` (both
+workspaces) fails on
 `main` with:
 
 ```

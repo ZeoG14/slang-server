@@ -1,0 +1,4 @@
+{
+  "build": ".slang/build.f",
+  "flags": "-Wnewline-eof"
+}
